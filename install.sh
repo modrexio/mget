@@ -458,6 +458,37 @@ verify_signature() {
 
 INSTALLED_FILES=""
 
+# Prints the pixel width of a PNG, read from its header. Prints 0 for any other file.
+png_width() {
+  od -An -v -tu1 -N24 "$1" 2>/dev/null | tr '\n' ' ' | awk '
+    $1 == 137 && $2 == 80 && $3 == 78 && $4 == 71 { print (($17 * 256 + $18) * 256 + $19) * 256 + $20; found = 1 }
+    END { if (!found) print 0 }'
+}
+
+# Prints the icon to install from an extracted AppImage. $1 is its root, $2 its
+# .desktop file. The root can hold several images and find lists them in no fixed
+# order, so the largest PNG named by the Icon key wins, then an SVG of that name.
+appimage_icon() {
+  local name icon width best best_width
+  name=$(awk '/^\[/ { main = ($0 ~ /^\[Desktop Entry\]/) }
+    main && sub(/^Icon[ \t]*=[ \t]*/, "") { sub(/[ \t\r]+$/, ""); print; exit }' "$2")
+  best=""; best_width=0
+  case "$name" in
+    ''|*[!A-Za-z0-9._-]*) ;;
+    *)
+      for icon in "$1"/usr/share/icons/hicolor/*/apps/"$name.png" "$1/$name.png" "$1/.DirIcon"; do
+        [ -f "$icon" ] || continue
+        width=$(png_width "$icon")
+        if [ "$width" -gt "$best_width" ]; then best=$icon; best_width=$width; fi
+      done
+      for icon in "$1/usr/share/icons/hicolor/scalable/apps/$name.svg" "$1/$name.svg"; do
+        if [ -z "$best" ] && [ -f "$icon" ]; then best=$icon; fi
+      done ;;
+  esac
+  [ -n "$best" ] || best=$(find "$1" -maxdepth 1 \( -name '*.png' -o -name '*.svg' \) -print -quit)
+  printf '%s\n' "$best"
+}
+
 # Extracts the .desktop/icon pair AppImages carry internally and registers
 # them under the XDG user dirs.
 # $1 is the AppImage to extract from (must be executable); $2 is the path the
@@ -470,9 +501,11 @@ integrate_appimage_desktop() {
   [ -d "$WORK_DIR/squashfs-root" ] || return
 
   desktop_src=$(find "$WORK_DIR/squashfs-root" -maxdepth 1 -name '*.desktop' -print -quit)
-  icon_src=$(find "$WORK_DIR/squashfs-root" -maxdepth 1 \( -name '*.png' -o -name '*.svg' \) -print -quit)
+  icon_src=""
+  [ -z "$desktop_src" ] || icon_src=$(appimage_icon "$WORK_DIR/squashfs-root" "$desktop_src")
   [ -n "$desktop_src" ] && [ -n "$icon_src" ] || { warn "no .desktop/icon found inside the AppImage"; return; }
-  icon_ext="${icon_src##*.}"
+  # .DirIcon is a PNG without an extension.
+  case "$icon_src" in *.svg) icon_ext=svg ;; *) icon_ext=png ;; esac
 
   mkdir -p "$HOME/.local/share/applications" "$HOME/.local/share/icons"
   desktop_dest="$HOME/.local/share/applications/$CFG_PROJECT_NAME.desktop"
