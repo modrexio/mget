@@ -50,6 +50,8 @@ t_appimage_not_on_path() {
   refute "available in this terminal"
   [ "$(shell_digest modrex)" = "$before" ] || fail "shell startup files changed"
   [ -x "$HOME/.local/bin/modrex" ] || fail "AppImage missing"
+  eval "$(engine_functions png_width)"
+  [ "$(png_width "$HOME/.local/share/icons/modrex.png")" -ge 256 ] || fail "installed icon is smaller than 256px"
   grep -q "^Exec=$HOME/.local/bin/modrex " "$HOME/.local/share/applications/modrex.desktop" || fail "desktop entry Exec is not absolute"
   ! command -v modrex >/dev/null 2>&1 || fail "modrex resolves in the installing environment"
 }
@@ -212,6 +214,34 @@ t_json_reader_matches_jq_and_rejects_bad_input() {
   done
 }
 
+# A PNG signature and header is all the engine reads. $1 is the width, $2 the path.
+write_png() {
+  mkdir -p "$(dirname "$2")"
+  printf '\211PNG\r\n\032\n\000\000\000\rIHDR\000\000'"\\$(printf %03o $(($1 / 256)))\\$(printf %03o $(($1 % 256)))"'\000\000\001\000' > "$2"
+}
+
+t_appimage_icon_is_the_largest_one() {
+  local d icons got
+  eval "$(engine_functions png_width); $(engine_functions appimage_icon)"
+  d=$(mktemp -d)/squashfs-root; icons=$d/usr/share/icons/hicolor
+  mkdir -p "$d"
+  printf '[Desktop Action x]\nIcon=wrong\n[Desktop Entry]\nName=App\nIcon=app\n' > "$d/app.desktop"
+  printf '<svg/>' > "$d/app.svg"
+  got=$(appimage_icon "$d" "$d/app.desktop"); [ "$got" = "$d/app.svg" ] || fail "SVG is the only icon: got $got"
+  write_png 64 "$icons/64x64/apps/app.png"
+  ln -s usr/share/icons/hicolor/64x64/apps/app.png "$d/app.png"
+  write_png 512 "$d/wrong.png"
+  got=$(appimage_icon "$d" "$d/app.desktop"); [ "$(png_width "$got")" = 64 ] || fail "must ignore an icon with another name: got $got"
+  write_png 256 "$d/.DirIcon"
+  got=$(appimage_icon "$d" "$d/app.desktop"); [ "$got" = "$d/.DirIcon" ] || fail "larger .DirIcon: got $got"
+  # The folder name claims 512px, but only the real width counts.
+  write_png 300 "$icons/256x256@2/apps/app.png"; write_png 400 "$icons/48x48/apps/app.png"
+  got=$(appimage_icon "$d" "$d/app.desktop"); [ "$got" = "$icons/48x48/apps/app.png" ] || fail "real width must win: got $got"
+  printf 'not a png' > "$d/text.png"; [ "$(png_width "$d/text.png")" = 0 ] || fail "width of a non-PNG must be 0"
+  printf '[Desktop Entry]\nName=App\n' > "$d/app.desktop"; rm "$d/app.svg" "$d/app.png" "$d/text.png"
+  got=$(appimage_icon "$d" "$d/app.desktop"); [ "$got" = "$d/wrong.png" ] || fail "no Icon key must fall back to a root image: got $got"
+}
+
 t_written_manifest_is_valid_json_with_escapes() {
   new_home; modrex_env; PATH=$SYS_PATH
   run --appimage
@@ -305,7 +335,7 @@ t_minisign_without_package_manager_keeps_the_plain_error() {
   refute "Install minisign now"
 }
 
-ALL="t_json_reader_matches_jq_and_rejects_bad_input t_written_manifest_is_valid_json_with_escapes t_no_github_api_path t_appimage_fallback_when_native_key_absent
+ALL="t_json_reader_matches_jq_and_rejects_bad_input t_appimage_icon_is_the_largest_one t_written_manifest_is_valid_json_with_escapes t_no_github_api_path t_appimage_fallback_when_native_key_absent
   t_appimage_not_on_path t_appimage_on_path_is_idempotent t_shadowing_is_reported
   t_native_accumulates_with_appimage t_uninstall_removes_recorded_reports_foreign
   t_dangling_symlink_is_reported t_v1_manifest_is_honoured t_missing_owned_files_are_tolerated
